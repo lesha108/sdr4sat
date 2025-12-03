@@ -1,0 +1,45 @@
+[package]
+name = "sdr4sat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+egui = "0.33.2"
+eframe = { version = "0.33.2", default-features = false, features = [
+#    "accesskit",     # Make egui compatible with screen readers. NOTE: adds a lot of dependencies.
+#    "default_fonts", # Embed the default egui fonts.
+    "glow",          # Use the glow rendering backend. Alternative: "wgpu".
+#    "persistence",   # Enable restoring app state when restarting the app.
+#    "wayland",       # To support Linux (and CI)
+#    "x11",           # To support older Linux distributions (restores one of the default features)
+] }
+log = "0.4.27"
+env_logger = "0.11.8"
+cpal = "0.16.0"
+ringbuf = "0.4.8"
+rustfft = "6.4.1"
+anyhow = "1.0.98"
+crossbeam-channel = "0.5.15"
+#egui_plot = "0.33.0"
+lerp = "0.5.0"
+yagi = "0.0.4"
+industrial-io = {version = "0.6.1", path = "rust-industrial-io"}
+num-format = "0.4.4"
+confy = "2.0.0"
+serde = { version = "1.0.228", features = ["derive"] }
+serialport = "4.8.1"
+hidapi = {version = "2.6.3", features = ["windows-native"]}
+windows = { version = "0.62.2", features = [
+#  "Win32_System_Threading",
+  "Win32_Foundation",
+  "Win32_System_Power",
+] }
+wasapi = "0.22.0"
+thread-priority = "3.0.0"
+
+[profile.release]
+opt-level = 2 # fast and small wasm
+
+# Optimize all dependencies even in debug builds:
+[profile.dev.package."*"]
+opt-level = 2

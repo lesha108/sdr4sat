@@ -1,0 +1,46 @@
+[package]
+name = "industrial-io"
+version = "0.6.1"
+edition = "2021"
+rust-version = "1.75"
+authors = ["Frank Pagliughi <fpagliughi@mindspring.com>"]
+repository = "https://github.com/fpagliughi/rust-industrial-io"
+license = "MIT"
+readme = "README.md"
+keywords = ["linux", "embedded", "analog", "iio"]
+categories = ["embedded", "hardware-support", "os", "os::unix-apis"]
+description = """
+Linux Industrial I/O (IIO) Support
+"""
+
+[features]
+default = ["libiio_v0_26"]
+utils = ["clap"]
+libiio_v0_26 = ["libiio-sys/libiio_v0_26"]
+libiio_v0_25 = ["libiio-sys/libiio_v0_25"]
+libiio_v0_24 = ["libiio-sys/libiio_v0_24"]
+libiio_v0_23 = ["libiio-sys/libiio_v0_23"]
+libiio_v0_21 = ["libiio-sys/libiio_v0_21"]
+libiio_v0_19 = ["libiio-sys/libiio_v0_19"]
+
+[dependencies]
+libiio-sys = { version = "0.4", path = "libiio-sys", default-features = false }
+thiserror = "2.0"
+clap = { version = "4.4", features = ["cargo"], optional = true }
+
+[dev-dependencies]
+schedule_recv = "0.1"
+chrono = { version = "0.4" }
+clap = { version = "4.4", features = ["cargo"] }
+ctrlc = "3.4"
+anyhow = "1.0"
+
+# ----- Utilities -----
+
+[[bin]]
+name = "riio_info"
+required-features = ["utils"]
+
+[[bin]]
+name = "riio_stop_all"
+required-features = ["utils"]

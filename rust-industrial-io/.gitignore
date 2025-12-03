@@ -1,0 +1,11 @@
+/target
+target/
+**/*.rs.bk
+Cargo.lock
+/.hg
+/.hgignore
+/.hgtags
+/doc/
+*vpw*
+*.vpj
+*.vtg

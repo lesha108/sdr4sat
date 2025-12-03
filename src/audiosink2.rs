@@ -1,0 +1,207 @@
+use anyhow::Result;
+use ringbuf::{HeapCons, traits::*};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread;
+use wasapi::*;
+use crate::constants::*;
+
+// драйвер вывода звука WASAPI
+// параметры звуковой карты
+pub struct AudioSink {
+    thread_stop_flag: Arc<AtomicBool>,
+    thread_hahdle: Option<std::thread::JoinHandle<()>>,
+    buf: Arc<Mutex<HeapCons<f32>>>,
+}
+
+impl Drop for AudioSink {
+    fn drop(&mut self) {
+        self.stop_stream(); // Ensure thread is joined when obj is dropped
+    }
+}
+
+impl AudioSink {
+    pub fn new(outringbuf: HeapCons<f32>) -> Self {
+        Self {
+            thread_stop_flag: Arc::new(AtomicBool::new(false)),
+            thread_hahdle: None,
+            buf: Arc::new(Mutex::new(outringbuf)),
+        }
+    }
+
+    // остановка проигрывания звука
+    fn stop_stream(&mut self) {
+        if let Some(hnd) = self.thread_hahdle.take() {
+            self.thread_stop_flag.store(true, Ordering::Relaxed);
+            hnd.join().ok(); // не важно была ли паника в потоке?
+            self.thread_stop_flag.store(false, Ordering::Relaxed);
+        }
+    }
+
+    // перечень звуковых карт WASAPI для выбора устройства вывода звука
+    pub fn get_sink_names() -> Vec<String> {
+        let enumerator = DeviceEnumerator::new().unwrap();
+        let devcoll = enumerator
+            .get_device_collection(&Direction::Render)
+            .unwrap();
+        devcoll
+            .into_iter()
+            .map(|device| {
+                let name = device
+                    .unwrap()
+                    .get_friendlyname()
+                    .unwrap_or_else(|_| "Unknown".to_string());
+                name.clone()
+            })
+            .collect()
+    }
+
+    pub fn start_audiosink(
+        &mut self,
+        name: String, // название выхода аудиокарты
+    ) -> Result<()> {
+        // Stop current stream if running
+        self.stop_stream();
+
+        let buf_2 = self.buf.clone();
+        let stop_clone = self.thread_stop_flag.clone();
+        let handle = thread::spawn(move || {
+            initialize_mta().unwrap();
+
+            // ищем устройство по имени
+            let enumerator = DeviceEnumerator::new().unwrap();
+            let devcoll = enumerator
+                .get_device_collection(&Direction::Render)
+                .unwrap();
+
+            let devopt = devcoll.into_iter().find(|x| {
+                x.as_ref()
+                    .unwrap()
+                    .get_friendlyname()
+                    .map(|y| y == name)
+                    .unwrap_or(false)
+            });
+            let device = if let Some(dev) = devopt {
+                //println!("Audio {} found!", name);
+                dev.unwrap()
+            } else {
+                // дичь если нет звуковухи вообще
+                println!("Audio {} not found", name);
+                enumerator.get_default_device(&Direction::Render).unwrap()
+            };
+
+            let channels = CHANNELS as usize;
+            println!(
+                "Starting sink on device: {}",
+                &device.get_friendlyname().unwrap()
+            );
+            let mut audio_client = device.get_iaudioclient().unwrap();
+            let desired_format = WaveFormat::new(32, 32, &SampleType::Float, 48000, channels, None);
+
+            // Check if the desired format is supported.
+            let needs_convert = match audio_client.is_supported(&desired_format, &ShareMode::Shared)
+            {
+                Ok(None) => {
+                    //println!("Device supports format {:?}", desired_format);
+                    false
+                }
+                Ok(Some(modified)) => {
+                    println!(
+                        "Device doesn't support format:\n{:#?}\nClosest match is:\n{:#?}",
+                        desired_format, modified
+                    );
+                    true
+                }
+                Err(err) => {
+                    println!(
+                        "Device doesn't support format:\n{:#?}\nError: {}",
+                        desired_format, err
+                    );
+                    println!("Repeating query with format as WAVEFORMATEX");
+                    let desired_formatex = desired_format.to_waveformatex().unwrap();
+                    match audio_client.is_supported(&desired_formatex, &ShareMode::Shared) {
+                        Ok(None) => {
+                            println!("Device supports format {:?}", desired_formatex);
+                            false
+                        }
+                        Ok(Some(modified)) => {
+                            println!(
+                                "Device doesn't support format:\n{:#?}\nClosest match is:\n{:#?}",
+                                desired_formatex, modified
+                            );
+                            true
+                        }
+                        Err(err) => {
+                            println!(
+                                "Device doesn't support format:\n{:#?}\nError: {}",
+                                desired_formatex, err
+                            );
+                            true
+                        }
+                    }
+                }
+            };
+
+            // Blockalign is the number of bytes per frame
+            let blockalign = desired_format.get_blockalign();
+            //println!("Desired playback format: {:?}", desired_format);
+
+            let (def_time, _min_time) = audio_client.get_device_period().unwrap();
+            //println!("default period {}, min period {}", def_time, min_time);
+
+            //println!("Initializing device with convert={}", needs_convert);
+            let mode = StreamMode::EventsShared {
+                autoconvert: needs_convert,
+                buffer_duration_hns: def_time,
+            };
+            audio_client
+                .initialize_client(&desired_format, &Direction::Render, &mode)
+                .unwrap();
+            //println!("initialized playback");
+
+            let h_event = audio_client.set_get_eventhandle().unwrap();
+
+            let render_client = audio_client.get_audiorenderclient().unwrap();
+
+            audio_client.start_stream().unwrap();
+
+            let mut writer = buf_2.try_lock().unwrap();
+
+            //println!("WASAPI sink Thread starting loop.");
+            //while !stop_clone.load(Ordering::Relaxed) {
+            loop {
+                let buffer_frame_count = audio_client.get_available_space_in_frames().unwrap();
+
+                let mut data = vec![0u8; buffer_frame_count as usize * blockalign as usize];
+                for frame in data.chunks_exact_mut(blockalign as usize) {
+                    //let sample = gen1.next().unwrap();
+                    let sample = writer.as_mut().try_pop().unwrap_or(0.0);
+                    //let sample = 0.0001 as f32;
+                    let sample_bytes = sample.to_le_bytes();
+                    for value in frame.chunks_exact_mut(blockalign as usize / channels) {
+                        for (bufbyte, sinebyte) in value.iter_mut().zip(sample_bytes.iter()) {
+                            *bufbyte = *sinebyte;
+                        }
+                    }
+                }
+
+                //trace!("write");
+                render_client
+                    .write_to_device(buffer_frame_count as usize, &data, None)
+                    .unwrap();
+                //trace!("write ok");
+                if h_event.wait_for_event(1000).is_err() || stop_clone.load(Ordering::Relaxed) {
+                    //println!("WASAPI sink error, stopping playback");
+                    audio_client.stop_stream().unwrap();
+                    break;
+                }
+            }
+        });
+
+        self.thread_hahdle = Some(handle);
+
+        Ok(())
+    }
+}
